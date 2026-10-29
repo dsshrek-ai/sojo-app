@@ -6,36 +6,58 @@ const SHEET_NAME = 'SOJO Data';
 const ADMIN_PIN  = '0127'; // Change before distributing
 
 // ---- Column definitions (0-based) ----
-// A=0:ID, B=1:SEQ, C=2:Section, D=3:Position, E=4:Lastname, F=5:Firstname
-// G=6:Combined, H=7:iPhone, I=8:Address1, J=9:City, K=10:State, L=11:Zip
-// M=12:Email, N=13:HomePhone, O=14:CellPhone, P=15:Notes2
-// Q=16:Height, R=17:Pic, S=18:Verified, T=19:New2026
-// V=21:ActionTaken, W=22:Folder, X=23:Notes, Y=24+: dates
+// Mirrors the "Member Roster" tab of the Master Excel file column-for-
+// column, so the whole A:AL range can be copy-pasted straight from Excel
+// into row 2+ here without any reshuffling. Columns to the right of AL
+// (Missing Info, the Attendance summary, the committee/skills survey
+// answers, etc.) are Excel-only reference data — the app never reads them,
+// so it doesn't matter whether a given paste includes them or not.
+//
+// A=0:SEQ, B=1:Section, C=2:Position, D=3:Lastname, E=4:Firstname
+// F=5:Combined, G=6:Address1, H=7:City, I=8:State, J=9:Zip
+// K=10:Email, L=11:HomePhone, M=12:CellPhone, N=13:Notes2
+// O=14:Height, P=15:Pic, Q=16:Verified, R=17:New2026, S=18:iPhone
+// (Excel also has a second "iPhone"-labeled column further right (AN) —
+// that one's a leftover in the source data and is intentionally ignored.)
+// T=19:Folder, U=20:Notes, V=21+: weekly attendance dates
+//
+// There's no ID column in the Excel layout, so singers are identified by
+// their actual sheet row number instead (see `rowToSinger`/`updateSinger`/
+// `getSinger`) — simpler, but it means a singer's ID can change if rows
+// are reordered/inserted/deleted during a re-paste. Fine for how this app
+// is actually used (IDs only ever live within one loaded session, never
+// bookmarked or persisted), just don't rely on an ID staying meaningful
+// across a fresh paste.
+//
+// ACTION_TAKEN is an app-only flag (nothing in Excel corresponds to it) —
+// it's parked out at column BI, well clear of anything Excel ever
+// populates (Excel's own rightmost column is BC), so a routine paste can
+// never clobber it. Leave columns BD:BH empty as a buffer; don't paste
+// into or reuse them.
 const COL = {
-  ID:           0,
-  SEQ:          1,
-  SECTION:      2,
-  POSITION:     3,
-  LASTNAME:     4,
-  FIRSTNAME:    5,
-  COMBINED:     6,
-  IPHONE:       7,
-  ADDRESS1:     8,
-  CITY:         9,
-  STATE:        10,
-  ZIP:          11,
-  EMAIL:        12,
-  HOMEPHONE:    13,
-  CELLPHONE:    14,
-  NOTES2:       15,
-  HEIGHT:       16,
-  PIC:          17,
-  VERIFIED:     18,
-  NEW2026:      19,
-  ACTION_TAKEN: 21,
-  FOLDER:       22,
-  NOTES:        23,
-  FIRST_DATE:   24
+  SEQ:          0,
+  SECTION:      1,
+  POSITION:     2,
+  LASTNAME:     3,
+  FIRSTNAME:    4,
+  COMBINED:     5,
+  ADDRESS1:     6,
+  CITY:         7,
+  STATE:        8,
+  ZIP:          9,
+  EMAIL:        10,
+  HOMEPHONE:    11,
+  CELLPHONE:    12,
+  NOTES2:       13,
+  HEIGHT:       14,
+  PIC:          15,
+  VERIFIED:     16,
+  NEW2026:      17,
+  IPHONE:       18,
+  FOLDER:       19,
+  NOTES:        20,
+  FIRST_DATE:   21,
+  ACTION_TAKEN: 60 // column BI — reserved, outside the Excel-mirrored range
 };
 
 const SECTIONS  = ['Soprano', 'Alto', 'Tenor', 'Bass', 'HOLD'];
@@ -114,7 +136,7 @@ function getSingers() {
   for (let i = 1; i < data.length; i++) {
     const row = data[i];
     if (!row[COL.LASTNAME] && !row[COL.FIRSTNAME]) continue;
-    singers.push(rowToSinger(row, headers));
+    singers.push(rowToSinger(row, headers, i + 1)); // i+1 = actual sheet row number
   }
 
   return respond({ singers });
@@ -122,77 +144,64 @@ function getSingers() {
 
 // ---- GET: Single Singer ----
 function getSinger(id) {
-  if (!id) return respond({ error: 'No ID provided' });
-  const sheet   = getSheet();
-  const data    = sheet.getDataRange().getValues();
-  const headers = data[0];
+  const rowNum = parseInt(id);
+  if (!rowNum || rowNum < 2) return respond({ error: 'No ID provided' });
 
-  for (let i = 1; i < data.length; i++) {
-    if (String(data[i][COL.ID]) === String(id)) {
-      return respond({ singer: rowToSinger(data[i], headers) });
-    }
-  }
-  return respond({ error: 'Singer not found: ' + id });
+  const sheet = getSheet();
+  if (rowNum > sheet.getLastRow()) return respond({ error: 'Singer not found: ' + id });
+
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  const row     = sheet.getRange(rowNum, 1, 1, sheet.getLastColumn()).getValues()[0];
+  return respond({ singer: rowToSinger(row, headers, rowNum) });
 }
 
 // ---- POST: Update Singer ----
 function updateSinger(body) {
-  const sheet = getSheet();
-  const data  = sheet.getDataRange().getValues();
-  const s     = body.singer;
-  const id    = String(body.id);
+  const sheet  = getSheet();
+  const s      = body.singer;
+  const rowNum = parseInt(body.id);
 
-  for (let i = 1; i < data.length; i++) {
-    if (String(data[i][COL.ID]) === id) {
-      const r = i + 1;
-      sheet.getRange(r, COL.SEQ       + 1).setValue(s.seq       || '');
-      sheet.getRange(r, COL.SECTION   + 1).setValue(s.section   || '');
-      sheet.getRange(r, COL.POSITION  + 1).setValue(s.position  || '');
-      sheet.getRange(r, COL.LASTNAME  + 1).setValue(s.lastname  || '');
-      sheet.getRange(r, COL.FIRSTNAME + 1).setValue(s.firstname || '');
-      sheet.getRange(r, COL.COMBINED  + 1).setValue(
-        (s.lastname || '') + (s.firstname ? ', ' + s.firstname : '')
-      );
-      sheet.getRange(r, COL.ADDRESS1  + 1).setValue(s.address1  || '');
-      sheet.getRange(r, COL.CITY      + 1).setValue(s.city      || '');
-      sheet.getRange(r, COL.STATE     + 1).setValue(s.state     || '');
-      sheet.getRange(r, COL.ZIP       + 1).setValue(s.zip       || '');
-      sheet.getRange(r, COL.EMAIL     + 1).setValue(s.email     || '');
-      sheet.getRange(r, COL.HOMEPHONE + 1).setValue(s.homePhone || '');
-      sheet.getRange(r, COL.CELLPHONE + 1).setValue(s.cellPhone || '');
-      sheet.getRange(r, COL.NOTES2    + 1).setValue(s.notes2    || '');
-      sheet.getRange(r, COL.HEIGHT    + 1).setValue(s.height    || '');
-      sheet.getRange(r, COL.PIC       + 1).setValue(s.pic       || '');
-      sheet.getRange(r, COL.VERIFIED  + 1).setValue(s.verified  || '');
-      sheet.getRange(r, COL.NEW2026   + 1).setValue(s.new2026   || '');
-      sheet.getRange(r, COL.IPHONE    + 1).setValue(s.iphone    || '');
-      sheet.getRange(r, COL.FOLDER       + 1).setValue(s.folder       || '');
-      sheet.getRange(r, COL.NOTES        + 1).setValue(s.notes        || '');
-      if (s.actionTaken !== undefined) {
-        sheet.getRange(r, COL.ACTION_TAKEN + 1).setValue(Number(s.actionTaken) || 0);
-      }
-      return respond({ success: true });
-    }
+  if (!rowNum || rowNum < 2 || rowNum > sheet.getLastRow()) {
+    return respond({ error: 'Singer not found: ' + body.id });
   }
-  return respond({ error: 'Singer not found: ' + id });
+
+  const r = rowNum;
+  sheet.getRange(r, COL.SEQ       + 1).setValue(s.seq       || '');
+  sheet.getRange(r, COL.SECTION   + 1).setValue(s.section   || '');
+  sheet.getRange(r, COL.POSITION  + 1).setValue(s.position  || '');
+  sheet.getRange(r, COL.LASTNAME  + 1).setValue(s.lastname  || '');
+  sheet.getRange(r, COL.FIRSTNAME + 1).setValue(s.firstname || '');
+  sheet.getRange(r, COL.COMBINED  + 1).setValue(
+    (s.lastname || '') + (s.firstname ? ', ' + s.firstname : '')
+  );
+  sheet.getRange(r, COL.ADDRESS1  + 1).setValue(s.address1  || '');
+  sheet.getRange(r, COL.CITY      + 1).setValue(s.city      || '');
+  sheet.getRange(r, COL.STATE     + 1).setValue(s.state     || '');
+  sheet.getRange(r, COL.ZIP       + 1).setValue(s.zip       || '');
+  sheet.getRange(r, COL.EMAIL     + 1).setValue(s.email     || '');
+  sheet.getRange(r, COL.HOMEPHONE + 1).setValue(s.homePhone || '');
+  sheet.getRange(r, COL.CELLPHONE + 1).setValue(s.cellPhone || '');
+  sheet.getRange(r, COL.NOTES2    + 1).setValue(s.notes2    || '');
+  sheet.getRange(r, COL.HEIGHT    + 1).setValue(s.height    || '');
+  sheet.getRange(r, COL.PIC       + 1).setValue(s.pic       || '');
+  sheet.getRange(r, COL.VERIFIED  + 1).setValue(s.verified  || '');
+  sheet.getRange(r, COL.NEW2026   + 1).setValue(s.new2026   || '');
+  sheet.getRange(r, COL.IPHONE    + 1).setValue(s.iphone    || '');
+  sheet.getRange(r, COL.FOLDER    + 1).setValue(s.folder    || '');
+  sheet.getRange(r, COL.NOTES     + 1).setValue(s.notes     || '');
+  if (s.actionTaken !== undefined) {
+    sheet.getRange(r, COL.ACTION_TAKEN + 1).setValue(Number(s.actionTaken) || 0);
+  }
+  return respond({ success: true });
 }
 
 // ---- POST: Add Singer ----
 function addSinger(body) {
   const sheet = getSheet();
-  const data  = sheet.getDataRange().getValues();
   const s     = body.singer;
 
-  let maxId = 0;
-  for (let i = 1; i < data.length; i++) {
-    const n = parseInt(data[i][COL.ID]);
-    if (!isNaN(n) && n > maxId) maxId = n;
-  }
-  const newId = maxId + 1;
-
-  const newRow = new Array(COL.FIRST_DATE + 2).fill('');
-  newRow[COL.ID]        = newId;
-  newRow[COL.SEQ]       = body.seq      || '';
+  const newRow = new Array(COL.FIRST_DATE).fill('');
+  newRow[COL.SEQ]       = s.seq         || '';
   newRow[COL.SECTION]   = s.section     || '';
   newRow[COL.POSITION]  = s.position    || '';
   newRow[COL.LASTNAME]  = s.lastname    || '';
@@ -215,24 +224,23 @@ function addSinger(body) {
   newRow[COL.NOTES]     = s.notes       || '';
 
   sheet.appendRow(newRow);
+  const newId = sheet.getLastRow(); // the row just appended
   return respond({ success: true, id: newId });
 }
 
 // ---- POST: Update Attendance ----
 function updateAttendance(body) {
   const sheet  = getSheet();
-  const data   = sheet.getDataRange().getValues();
-  const id     = String(body.id);
+  const rowNum = parseInt(body.id);
   const colIdx = parseInt(body.col);
   const value  = body.value;
 
-  for (let i = 1; i < data.length; i++) {
-    if (String(data[i][COL.ID]) === id) {
-      sheet.getRange(i + 1, colIdx + 1).setValue(value);
-      return respond({ success: true });
-    }
+  if (!rowNum || rowNum < 2 || rowNum > sheet.getLastRow()) {
+    return respond({ error: 'Singer not found: ' + body.id });
   }
-  return respond({ error: 'Singer not found: ' + id });
+
+  sheet.getRange(rowNum, colIdx + 1).setValue(value);
+  return respond({ success: true });
 }
 
 // ---- Helpers ----
@@ -240,9 +248,9 @@ function getSheet() {
   return SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
 }
 
-function rowToSinger(row, headers) {
+function rowToSinger(row, headers, id) {
   const singer = {
-    id:        String(row[COL.ID]        || ''),
+    id:        String(id),
     seq:       String(row[COL.SEQ]       || ''),
     section:   String(row[COL.SECTION]   || ''),
     position:  String(row[COL.POSITION]  || ''),
