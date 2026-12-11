@@ -1158,9 +1158,23 @@ function flashAttendanceSaved(id, value) {
 }
 
 // ---- Share ----
-function openShareSheet() {
-  buildShareContent();
+// Singers who told the choir member app they're not attending the Tabernacle
+// performance are left out of the Text Groups (choir-api returns their
+// emails; the list is empty once the director turns the question off).
+// null = couldn't check, so everyone with a phone stays in and a note says so.
+let tabernacleNoEmails = new Set();
+
+async function openShareSheet() {
+  shareContent.innerHTML = '<p style="font-size:13px;color:var(--text-light)">Loading…</p>';
   shareSheet.classList.remove('hidden');
+  try {
+    const data = await choirApi('tabernacleNotAttending');
+    if (!data.ok) throw new Error('bad-response');
+    tabernacleNoEmails = new Set((data.emails || []).map(e => String(e).trim().toLowerCase()));
+  } catch (e) {
+    tabernacleNoEmails = null;
+  }
+  buildShareContent();
 }
 
 function closeShareSheet() {
@@ -1187,7 +1201,9 @@ function buildShareContent() {
     return a.lastname.localeCompare(b.lastname);
   });
 
-  const withPhone   = sorted.filter(s => s.cellPhone && s.cellPhone.trim());
+  const notGoing    = s => !!tabernacleNoEmails && tabernacleNoEmails.has((s.email || '').trim().toLowerCase());
+  const withPhone   = sorted.filter(s => s.cellPhone && s.cellPhone.trim() && !notGoing(s));
+  const leftOut     = sorted.filter(s => s.cellPhone && s.cellPhone.trim() && notGoing(s));
   const validEmails = sorted.filter(s => isValidEmail(s.email)).map(s => s.email.trim());
 
   const textGroups = [];
@@ -1214,6 +1230,11 @@ function buildShareContent() {
   </div>`;
 
   html += `<div class="share-section-title">📱 Text Groups</div>`;
+  if (tabernacleNoEmails === null) {
+    html += `<p style="font-size:13px;color:var(--text-light)">Couldn't check the Tabernacle answers, so everyone with a phone is included.</p>`;
+  } else if (leftOut.length > 0) {
+    html += `<p style="font-size:13px;color:var(--text-light)">Left out (not attending the Tabernacle performance): ${escHtml(leftOut.map(s => `${s.firstname || ''} ${s.lastname || ''}`.trim()).join(', '))}</p>`;
+  }
   if (textGroups.length === 0) {
     html += `<p style="font-size:13px;color:var(--text-light)">No singers with phone numbers in current selection.</p>`;
   } else {
