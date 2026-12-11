@@ -1,4 +1,4 @@
-const CACHE = 'sojo-v31';
+const CACHE = 'sojo-v32';
 const ASSETS = [
   './',
   './index.html',
